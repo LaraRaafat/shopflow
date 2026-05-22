@@ -1,0 +1,275 @@
+// Amoon Wholesale Footwear — Prisma Schema (MySQL)
+// DATABASE_URL="mysql://u503309171_amounuser:PASSWORD@HOST:3306/DB_NAME"
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── ENUMS ────────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  ADMIN
+  TRADER
+}
+
+enum TraderTier {
+  SILVER
+  GOLD
+  PREMIUM
+}
+
+enum TraderStatus {
+  PENDING    // awaiting admin approval
+  APPROVED
+  REJECTED
+  SUSPENDED
+}
+
+enum OrderStatus {
+  PENDING
+  CONFIRMED
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+enum ProductStatus {
+  AVAILABLE
+  OUT_OF_STOCK
+  DISCONTINUED
+}
+
+// ─── USERS ────────────────────────────────────────────────────────────────────
+
+model User {
+  id            String       @id @default(cuid())
+  email         String       @unique
+  passwordHash  String
+  role          UserRole     @default(TRADER)
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  // Relations
+  trader        Trader?
+  adminOrders   Order[]      @relation("AdminCreatedOrders")
+
+  @@map("users")
+}
+
+// ─── TRADERS ─────────────────────────────────────────────────────────────────
+
+model Trader {
+  id           String       @id @default(cuid())
+  userId       String       @unique
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Business info
+  fullName     String
+  businessName String
+  phone        String
+  city         String
+  address      String?
+  nationalId   String?      @unique
+
+  // Tier & Status
+  tier         TraderTier   @default(SILVER)
+  status       TraderStatus @default(PENDING)
+
+  // Tier discount percentages (overridden by tier defaults if null)
+  discountPct  Float?       // custom override
+
+  // Relations
+  orders       Order[]
+  notes        TraderNote[]
+
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  @@map("traders")
+}
+
+// Admin notes on traders
+model TraderNote {
+  id        String   @id @default(cuid())
+  traderId  String
+  trader    Trader   @relation(fields: [traderId], references: [id], onDelete: Cascade)
+  note      String   @db.Text
+  createdAt DateTime @default(now())
+
+  @@map("trader_notes")
+}
+
+// ─── TIER CONFIGS ─────────────────────────────────────────────────────────────
+
+model TierConfig {
+  id              String     @id @default(cuid())
+  tier            TraderTier @unique
+  label           String     // "Silver", "Gold", "Premium"
+  discountPct     Float      // e.g. 0 = Silver, 5 = Gold, 10 = Premium
+  minOrderAmount  Float      // minimum order value to maintain tier
+  color           String     // e.g. "#C0C0C0", "#FFD700", "#E8000E"
+  benefits        String     @db.Text // JSON array of benefit strings
+  updatedAt       DateTime   @updatedAt
+
+  @@map("tier_configs")
+}
+
+// ─── BRANDS ───────────────────────────────────────────────────────────────────
+
+model Brand {
+  id        String    @id @default(cuid())
+  name      String    @unique  // "Nike", "Adidas"
+  slug      String    @unique
+  logoUrl   String?
+  isActive  Boolean   @default(true)
+  products  Product[]
+  createdAt DateTime  @default(now())
+
+  @@map("brands")
+}
+
+// ─── PRODUCTS ─────────────────────────────────────────────────────────────────
+
+model Product {
+  id             String        @id @default(cuid())
+  brandId        String
+  brand          Brand         @relation(fields: [brandId], references: [id])
+
+  name           String
+  nameAr         String        // Arabic name
+  model          String
+  sku            String        @unique
+  description    String?       @db.Text
+  descriptionAr  String?       @db.Text
+
+  // Sizes stored as JSON: e.g. ["38","39","40","41","42","43","44","45","46"]
+  sizes          String        @db.Text
+
+  // Pricing per tier (per carton)
+  basePriceEGP   Float         // base price before tier discount
+  silverPrice    Float         // auto-calculated or manual
+  goldPrice      Float
+  premiumPrice   Float
+
+  // Carton info
+  pairsPerCarton Int           @default(12)
+  minCartons     Int           @default(1)
+
+  // Inventory
+  stockCartons   Int           @default(0)
+  status         ProductStatus @default(AVAILABLE)
+  isAvailable    Boolean       @default(true)  // admin can toggle
+
+  imageUrl       String?
+  images         String?       @db.Text  // JSON array of image URLs
+
+  orderItems     OrderItem[]
+
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@map("products")
+}
+
+// ─── SHIPPING METHODS ─────────────────────────────────────────────────────────
+
+model ShippingMethod {
+  id           String   @id @default(cuid())
+  name         String   // "Aramex", "Bosta", "شحن عادي"
+  nameAr       String
+  description  String?
+  priceEGP     Float    // flat rate per order
+  estimatedDays String  // e.g. "2-3 أيام"
+  isActive     Boolean  @default(true)
+  orders       Order[]
+
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("shipping_methods")
+}
+
+// ─── ORDERS ───────────────────────────────────────────────────────────────────
+
+model Order {
+  id               String         @id @default(cuid())
+  orderNumber      String         @unique  // e.g. "AMN-2024-001234"
+
+  // Who placed it
+  traderId         String
+  trader           Trader         @relation(fields: [traderId], references: [id])
+
+  // Admin who created/confirmed (optional — traders can self-order)
+  createdByAdminId String?
+  createdByAdmin   User?          @relation("AdminCreatedOrders", fields: [createdByAdminId], references: [id])
+
+  // Shipping
+  shippingMethodId String?
+  shippingMethod   ShippingMethod? @relation(fields: [shippingMethodId], references: [id])
+  shippingAddress  String         @db.Text  // JSON {city, address, phone}
+
+  // Pricing
+  subtotal         Float
+  shippingCost     Float          @default(0)
+  discountAmt      Float          @default(0)
+  totalEGP         Float
+
+  // Status
+  status           OrderStatus    @default(PENDING)
+  isAvailable      Boolean        @default(true)   // admin availability toggle
+  adminNotes       String?        @db.Text
+  trackingNumber   String?
+
+  // Items
+  items            OrderItem[]
+
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+
+  @@index([traderId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id         String  @id @default(cuid())
+  orderId    String
+  order      Order   @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productId  String
+  product    Product @relation(fields: [productId], references: [id])
+
+  // Snapshot at time of order
+  productName     String
+  brandName       String
+  pricePerCarton  Float
+  cartonsQty      Int
+  subtotal        Float
+
+  // Sizes breakdown: JSON e.g. {"38":2,"39":4,"40":6}
+  sizesBreakdown  String? @db.Text
+
+  @@map("order_items")
+}
+
+// ─── AUDIT LOG ────────────────────────────────────────────────────────────────
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  action     String   // "ORDER_CREATED", "TRADER_APPROVED", etc.
+  entityType String?  // "Order", "Trader", "Product"
+  entityId   String?
+  meta       String?  @db.Text  // JSON extra data
+  createdAt  DateTime @default(now())
+
+  @@index([userId])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}
